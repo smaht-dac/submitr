@@ -6,6 +6,13 @@ smaht-submitr
 Change Log
 ----------
 
+1.19.1
+======
+`PR 50 ResolveOME RNA RIN exemption <https://github.com/smaht-dac/submitr/pull/50>`_
+* ``_analyte_rin_validator`` no longer requires ``rna_integrity_number`` on an RNA Analyte if 
+  every linked Library is for an exempt assay (i.e. single-cell ResolveOME RNA).
+
+
 1.19.0
 ======
 `PR 46 VCF upload preflight <https://github.com/smaht-dac/submitr/pull/46>`_
