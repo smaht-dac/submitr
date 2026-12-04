@@ -4,7 +4,14 @@ from submitr.validators.decorators import structured_data_validator_finish_hook
 
 # Validator that reports if any Analyte items that have molecule RNA
 # do not have the `rna_integrity_number` property filled out
-# and if non-RNA Analyte items have the `rna_integrity_number` filled out
+# and if non-RNA Analyte items have the `rna_integrity_number` filled out.
+#
+# An RNA Analyte is exempt from this check when every Library
+# referencing it has an assay in RIN_EXEMPT_ASSAYS.
+
+# NOTE: This only looks at Library rows in the spreadsheet; Library items already on 
+# the portal are not checked. An RNA Analyte not referenced by any Library row
+# in the spreadsheet is therefore not exempt, since its assay cannot be determined.
 _ANALYTE_SCHEMA_NAME = "Analyte"
 _RIN_PROPERTY_NAME = "rna_integrity_number"
 _MOLECULE_PROPERTY_NAME = "molecule"
