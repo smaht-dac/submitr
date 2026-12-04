@@ -1,0 +1,139 @@
+from submitr.validators.analyte_rin_validator import (
+    RIN_EXEMPT_ASSAYS,
+    _analyte_rin_validator,
+)
+
+from .datafixtures import make_structured_data_mock
+
+ANALYTE = "Analyte"
+LIBRARY = "Library"
+ANALYTE_ID = "TEST_ANALYTE_LIVER-RNA_001"
+EXEMPT_ASSAY = RIN_EXEMPT_ASSAYS[0]
+NON_EXEMPT_RNA_ASSAY = "bulk_rna_seq"
+DNA_ASSAY = "bulk_wgs"
+
+
+def make_analyte(molecule, rin=None, submitted_id=ANALYTE_ID):
+    analyte = {"submitted_id": submitted_id, "molecule": molecule}
+    if rin is not None:
+        analyte["rna_integrity_number"] = rin
+    return analyte
+
+
+def make_library(submitted_id, assay, analytes=(ANALYTE_ID,)):
+    return {"submitted_id": submitted_id, "assay": assay, "analytes": list(analytes)}
+
+
+def run_validator(data):
+    mock_structured_data = make_structured_data_mock(data)
+    _analyte_rin_validator(mock_structured_data)
+    return mock_structured_data.note_validation_error
+
+
+def assert_rin_required_error(note_error, analyte_id=ANALYTE_ID):
+    note_error.assert_called_once()
+    error_msg = note_error.call_args[0][0]
+    assert analyte_id in error_msg
+    assert "rna_integrity_number is required" in error_msg
+
+
+def test_rna_analyte_with_rin_non_exempt_library():
+    """No error: RNA analyte with RIN used by a non-exempt library."""
+    note_error = run_validator({
+        ANALYTE: [make_analyte(["RNA"], rin=8.5)],
+        LIBRARY: [make_library("TEST_LIBRARY_001", NON_EXEMPT_RNA_ASSAY)],
+    })
+    note_error.assert_not_called()
+
+
+def test_rna_analyte_without_rin_non_exempt_library():
+    """Error: RNA analyte without RIN used by a non-exempt library."""
+    note_error = run_validator({
+        ANALYTE: [make_analyte(["RNA"])],
+        LIBRARY: [make_library("TEST_LIBRARY_001", NON_EXEMPT_RNA_ASSAY)],
+    })
+    assert_rin_required_error(note_error)
+
+
+def test_rna_analyte_without_rin_only_exempt_libraries():
+    """No error: RNA analyte without RIN used only by ResolveOME RNA libraries."""
+    note_error = run_validator({
+        ANALYTE: [make_analyte(["RNA"])],
+        LIBRARY: [
+            make_library("TEST_LIBRARY_001", EXEMPT_ASSAY),
+            make_library("TEST_LIBRARY_002", EXEMPT_ASSAY),
+        ],
+    })
+    note_error.assert_not_called()
+
+
+def test_rna_analyte_without_rin_exempt_and_non_exempt_libraries():
+    """Error: RNA analyte without RIN used by a ResolveOME library and a non-exempt library."""
+    note_error = run_validator({
+        ANALYTE: [make_analyte(["RNA"])],
+        LIBRARY: [
+            make_library("TEST_LIBRARY_001", EXEMPT_ASSAY),
+            make_library("TEST_LIBRARY_002", NON_EXEMPT_RNA_ASSAY),
+        ],
+    })
+    assert_rin_required_error(note_error)
+
+
+def test_rna_analyte_without_rin_not_referenced_by_library():
+    """Error: RNA analyte without RIN that no Library row references stays strict."""
+    note_error = run_validator({
+        ANALYTE: [make_analyte(["RNA"])],
+        LIBRARY: [
+            make_library("TEST_LIBRARY_001", EXEMPT_ASSAY, analytes=["TEST_ANALYTE_LIVER-RNA_002"]),
+        ],
+    })
+    assert_rin_required_error(note_error)
+
+
+def test_rna_analyte_without_rin_no_library_sheet():
+    """Error: RNA analyte without RIN and no Library sheet at all."""
+    note_error = run_validator({ANALYTE: [make_analyte(["RNA"])]})
+    assert_rin_required_error(note_error)
+
+
+def test_exemption_is_per_analyte():
+    """Only the analyte used solely by ResolveOME libraries is exempt."""
+    other_id = "TEST_ANALYTE_LIVER-RNA_002"
+    note_error = run_validator({
+        ANALYTE: [
+            make_analyte(["RNA"]),
+            make_analyte(["RNA"], submitted_id=other_id)
+        ],
+        LIBRARY: [
+            make_library("TEST_LIBRARY_001", EXEMPT_ASSAY),
+            make_library("TEST_LIBRARY_002", NON_EXEMPT_RNA_ASSAY, analytes=[other_id]),
+        ],
+    })
+    assert_rin_required_error(note_error, analyte_id=other_id)
+
+
+def test_non_rna_analyte_with_rin():
+    """Error: RIN on a non-RNA analyte, even when used by an exempt library."""
+    note_error = run_validator({
+        ANALYTE: [make_analyte(["DNA"], rin=8.5)],
+        LIBRARY: [make_library("TEST_LIBRARY_001", EXEMPT_ASSAY)],
+    })
+    note_error.assert_called_once()
+    error_msg = note_error.call_args[0][0]
+    assert ANALYTE_ID in error_msg
+    assert "only allowed for RNA analytes" in error_msg
+
+
+def test_non_rna_analyte_without_rin():
+    """No error: non-RNA analyte without RIN."""
+    note_error = run_validator({
+        ANALYTE: [make_analyte(["DNA"])],
+        LIBRARY: [make_library("TEST_LIBRARY_001", DNA_ASSAY)],
+    })
+    note_error.assert_not_called()
+
+
+def test_no_analyte_sheet():
+    """No error when there is no Analyte sheet."""
+    note_error = run_validator({LIBRARY: [make_library("TEST_LIBRARY_001", NON_EXEMPT_RNA_ASSAY)]})
+    note_error.assert_not_called()
