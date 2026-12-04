@@ -9,7 +9,7 @@ from submitr.validators.decorators import structured_data_validator_finish_hook
 # An RNA Analyte is exempt from this check when every Library
 # referencing it has an assay in RIN_EXEMPT_ASSAYS.
 
-# NOTE: This only looks at Library rows in the spreadsheet; Library items already on 
+# NOTE: This only looks at Library rows in the spreadsheet; Library items already on
 # the portal are not checked. An RNA Analyte not referenced by any Library row
 # in the spreadsheet is therefore not exempt, since its assay cannot be determined.
 _ANALYTE_SCHEMA_NAME = "Analyte"
@@ -60,7 +60,7 @@ def _get_library_assays_by_analyte(structured_data: StructuredDataSet) -> Dict[s
     library_assays_by_analyte = {}
     if not isinstance(libraries := structured_data.data.get(_LIBRARY_SCHEMA_NAME), list):
         return library_assays_by_analyte
-    
+
     for library in libraries:
         assay = library.get(_ASSAY_PROPERTY_NAME, "")
         analyte_ids = library.get(_ANALYTES_PROPERTY_NAME) or []
