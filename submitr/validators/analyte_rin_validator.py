@@ -1,4 +1,6 @@
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Set
+from urllib.parse import urlencode
+from dcicutils import ff_utils
 from dcicutils.structured_data import StructuredDataSet
 from submitr.validators.decorators import structured_data_validator_finish_hook
 
@@ -10,10 +12,10 @@ from submitr.validators.decorators import structured_data_validator_finish_hook
 # links to it and every such Library uses an Assay with `rna_integrity_number_exempt` set on
 # the portal (e.g. single-cell ResolveOME RNA).
 #
-# NOTE: Only Library rows in the spreadsheet are considered; an RNA Analyte that no Library row
-# links to is not exempt, since its assay cannot be determined. Library rows that link to an RNA
-# Analyte already on the portal (not in the Analyte sheet) are also checked against that
-# Analyte's portal RIN.
+# Libraries are taken from the Library sheet. Only for an RNA Analyte that no Library row
+# links to are libraries already on the portal looked up (one batched search); if none are
+# found the Analyte is not exempt. Library rows that link to an RNA Analyte already on the
+# portal (not in the Analyte sheet) are also checked against that Analyte's portal RIN.
 #
 # Links are matched however they are given (submitted_id, uuid or accession). Portal items are
 # read with structured_data.portal.ref_lookup at the path the link check tries first, so they
@@ -28,6 +30,12 @@ _RNA_VALUE = "RNA"
 _ANALYTES_PROPERTY_NAME = "analytes"
 _ASSAY_PROPERTY_NAME = "assay"
 _IDENTIFYING_PROPERTY_NAMES = ["submitted_id", "uuid", "accession"]
+
+# Analyte display_title is its submitted_id, and display_title and uuid are embedded on
+# linked items by default, so libraries can be searched by analyte submitted_id.
+_LIBRARY_SEARCH_BATCH_SIZE = 50
+_LIBRARY_SEARCH_ANALYTE_FILTER = "analytes.display_title"
+_LIBRARY_SEARCH_FIELDS = ["submitted_id", "analytes.display_title", "assay.uuid"]
 
 
 @structured_data_validator_finish_hook
@@ -61,13 +69,26 @@ def _analyte_rin_validator(structured_data: StructuredDataSet, **kwargs) -> None
                     f" {_RIN_PROPERTY_NAME} is required for {_RNA_VALUE} analytes."
                 )
 
+    # RNA Analyte rows without RIN that no Library row links to: use libraries on the portal.
+    portal_library_assays_by_analyte = _get_portal_library_assays_by_analyte(
+        structured_data,
+        [
+            analyte["submitted_id"] for analyte in analytes
+            if analyte.get("submitted_id") and _is_missing_rin(analyte)
+            and analyte["submitted_id"] not in library_assays_by_analyte
+        ],
+        skip_library_ids={library.get("submitted_id") for library in libraries},
+    )
+
     for item in analytes:
         if _MOLECULE_PROPERTY_NAME in item and (
             submitted_id := item.get("submitted_id", "")
         ):
             if _is_missing_rin(item):
                 # rna and rna_integrity_number not present
-                if _is_rin_exempt(structured_data, library_assays_by_analyte.get(submitted_id, [])):
+                library_assays = (library_assays_by_analyte.get(submitted_id) or
+                                  portal_library_assays_by_analyte.get(submitted_id, []))
+                if _is_rin_exempt(structured_data, library_assays):
                     continue
                 structured_data.note_validation_error(
                     f"{_ANALYTE_SCHEMA_NAME}: item {submitted_id}"
@@ -101,6 +122,38 @@ def _is_assay_exempt(structured_data: StructuredDataSet, assay: Any) -> bool:
     """
     assay_item = _get_portal_item(structured_data, _ASSAY_SCHEMA_NAME, assay) or {}
     return assay_item.get(_RIN_EXEMPT_PROPERTY_NAME) is True
+
+
+def _get_portal_library_assays_by_analyte(structured_data: StructuredDataSet, analyte_ids: List[str],
+                                          skip_library_ids: Set[str]) -> Dict[str, List[str]]:
+    """
+    Map each given Analyte submitted_id to the assay uuids of the libraries on the portal that
+    link to it, one entry per library. Libraries in skip_library_ids (Library rows in this
+    submission, which replace their portal versions) are ignored. If a search fails, its
+    analytes are left out, so they are not exempt.
+    """
+    library_assays_by_analyte = {}
+    if not structured_data.portal or not analyte_ids:
+        return library_assays_by_analyte
+    for start in range(0, len(analyte_ids), _LIBRARY_SEARCH_BATCH_SIZE):
+        batch = set(analyte_ids[start:start + _LIBRARY_SEARCH_BATCH_SIZE])
+        query = "search/?" + urlencode(
+            [("type", _LIBRARY_SCHEMA_NAME)]
+            + [(_LIBRARY_SEARCH_ANALYTE_FILTER, analyte_id) for analyte_id in sorted(batch)]
+            + [("field", field) for field in _LIBRARY_SEARCH_FIELDS]
+        )
+        try:
+            libraries = ff_utils.search_metadata(query, key=structured_data.portal.key)
+        except Exception:
+            continue
+        for library in libraries:
+            if library.get("submitted_id") in skip_library_ids:
+                continue
+            assay = (library.get(_ASSAY_PROPERTY_NAME) or {}).get("uuid")
+            for analyte in library.get(_ANALYTES_PROPERTY_NAME) or []:
+                if (analyte_id := analyte.get("display_title")) in batch:
+                    library_assays_by_analyte.setdefault(analyte_id, []).append(assay)
+    return library_assays_by_analyte
 
 
 def _get_sheet_items(structured_data: StructuredDataSet, schema_name: str) -> List[dict]:

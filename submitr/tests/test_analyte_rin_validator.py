@@ -1,3 +1,7 @@
+from unittest.mock import patch
+
+import pytest
+
 from submitr.validators.analyte_rin_validator import _analyte_rin_validator
 
 from .datafixtures import make_structured_data_mock
@@ -11,17 +15,32 @@ EXEMPT_ASSAY = "resolveome_rna"
 NON_EXEMPT_RNA_ASSAY = "bulk_rna_seq"
 UNFLAGGED_ASSAY = "unflagged_rna_seq"
 DNA_ASSAY = "bulk_wgs"
+EXEMPT_ASSAY_UUID = "a7c3f2a0-0000-4000-8000-000000000001"
+NON_EXEMPT_ASSAY_UUID = "a7c3f2a0-0000-4000-8000-000000000002"
 
-EXEMPT_ASSAY_ITEM = {"identifier": EXEMPT_ASSAY, "rna_integrity_number_exempt": True}
-NON_EXEMPT_ASSAY_ITEM = {"identifier": NON_EXEMPT_RNA_ASSAY, "rna_integrity_number_exempt": False}
+EXEMPT_ASSAY_ITEM = {
+    "uuid": EXEMPT_ASSAY_UUID, "identifier": EXEMPT_ASSAY, "rna_integrity_number_exempt": True
+}
+NON_EXEMPT_ASSAY_ITEM = {
+    "uuid": NON_EXEMPT_ASSAY_UUID, "identifier": NON_EXEMPT_RNA_ASSAY, "rna_integrity_number_exempt": False
+}
 
 # Raw portal items by ref_lookup path, as the link check would have cached them.
 PORTAL_ITEMS = {
     f"/Assay/{EXEMPT_ASSAY}": EXEMPT_ASSAY_ITEM,
+    f"/Assay/{EXEMPT_ASSAY_UUID}": EXEMPT_ASSAY_ITEM,
     f"/Assay/{NON_EXEMPT_RNA_ASSAY}": NON_EXEMPT_ASSAY_ITEM,
+    f"/Assay/{NON_EXEMPT_ASSAY_UUID}": NON_EXEMPT_ASSAY_ITEM,
     f"/Assay/{UNFLAGGED_ASSAY}": {"identifier": UNFLAGGED_ASSAY},  # portal before the flag existed
     f"/Assay/{DNA_ASSAY}": {"identifier": DNA_ASSAY},
 }
+
+
+@pytest.fixture(autouse=True)
+def search_metadata():
+    """Patch the portal Library search; it finds no libraries unless a test sets return_value."""
+    with patch("submitr.validators.analyte_rin_validator.ff_utils.search_metadata", return_value=[]) as search:
+        yield search
 
 
 def make_analyte(molecule, rin=None, submitted_id=ANALYTE_ID):
@@ -33,6 +52,15 @@ def make_analyte(molecule, rin=None, submitted_id=ANALYTE_ID):
 
 def make_library(submitted_id, assay, analytes=(ANALYTE_ID,)):
     return {"submitted_id": submitted_id, "assay": assay, "analytes": list(analytes)}
+
+
+def make_portal_library(submitted_id, assay_uuid, analyte_ids=(ANALYTE_ID,)):
+    """A Library search result with the fields the validator asks for."""
+    return {
+        "submitted_id": submitted_id,
+        "assay": {"uuid": assay_uuid},
+        "analytes": [{"display_title": analyte_id} for analyte_id in analyte_ids],
+    }
 
 
 def make_structured_data(data, portal_items=None):
@@ -189,6 +217,55 @@ def test_library_links_unknown_analyte():
         {LIBRARY: [make_library("TEST_LIBRARY_001", NON_EXEMPT_RNA_ASSAY, analytes=["NOT_AN_ANALYTE"])]},
     )
     note_error.assert_not_called()
+
+
+# ============================================================================
+# RNA Analyte rows no Library row links to: exempt only via libraries already on the portal
+# ============================================================================
+
+
+def test_library_search_for_unlinked_analyte(search_metadata):
+    """The analyte's libraries are searched for on the portal before reporting it."""
+    note_error = run_validator({ANALYTE: [make_analyte(["RNA"])]})
+    assert_rin_required_error(note_error)
+    search_metadata.assert_called_once()
+    query = search_metadata.call_args[0][0]
+    assert query.startswith("search/?type=Library&")
+    assert f"analytes.display_title={ANALYTE_ID}" in query
+
+
+def test_rna_analyte_without_rin_exempt_portal_library(search_metadata):
+    """No error: resubmitting a ResolveOME analyte whose library is already on the portal."""
+    search_metadata.return_value = [make_portal_library("TEST_LIBRARY_001", EXEMPT_ASSAY_UUID)]
+    note_error = run_validator({ANALYTE: [make_analyte(["RNA"])]})
+    note_error.assert_not_called()
+
+
+def test_rna_analyte_without_rin_non_exempt_portal_library(search_metadata):
+    """Error: a library on the portal with a non-exempt assay links the analyte."""
+    search_metadata.return_value = [
+        make_portal_library("TEST_LIBRARY_001", EXEMPT_ASSAY_UUID),
+        make_portal_library("TEST_LIBRARY_002", NON_EXEMPT_ASSAY_UUID),
+    ]
+    note_error = run_validator({ANALYTE: [make_analyte(["RNA"])]})
+    assert_rin_required_error(note_error)
+
+
+def test_portal_library_replaced_by_library_row_is_ignored(search_metadata):
+    """Error: the portal library is being resubmitted without this analyte, so it doesn't count."""
+    search_metadata.return_value = [make_portal_library("TEST_LIBRARY_001", EXEMPT_ASSAY_UUID)]
+    note_error = run_validator({
+        ANALYTE: [make_analyte(["RNA"])],
+        LIBRARY: [make_library("TEST_LIBRARY_001", EXEMPT_ASSAY, analytes=[OTHER_ANALYTE_ID])],
+    })
+    assert_rin_required_error(note_error)
+
+
+def test_library_search_failure_is_strict(search_metadata):
+    """Error: if the portal search fails the analyte is not exempt."""
+    search_metadata.side_effect = Exception("portal unavailable")
+    note_error = run_validator({ANALYTE: [make_analyte(["RNA"])]})
+    assert_rin_required_error(note_error)
 
 
 # ============================================================================
