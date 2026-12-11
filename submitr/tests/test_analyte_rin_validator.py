@@ -6,6 +6,7 @@ ANALYTE = "Analyte"
 LIBRARY = "Library"
 ANALYTE_ID = "TEST_ANALYTE_LIVER-RNA_001"
 OTHER_ANALYTE_ID = "TEST_ANALYTE_LIVER-RNA_002"
+PORTAL_ANALYTE_ID = "TEST_ANALYTE_LIVER-RNA_999"
 EXEMPT_ASSAY = "resolveome_rna"
 NON_EXEMPT_RNA_ASSAY = "bulk_rna_seq"
 UNFLAGGED_ASSAY = "unflagged_rna_seq"
@@ -136,6 +137,58 @@ def test_rna_analyte_without_rin_not_referenced_by_library():
         LIBRARY: [make_library("TEST_LIBRARY_001", EXEMPT_ASSAY, analytes=[OTHER_ANALYTE_ID])],
     })
     assert_rin_required_error(note_error)
+
+
+# ============================================================================
+# Library rows linking RNA analytes already on the portal (not in the Analyte sheet)
+# ============================================================================
+
+
+def portal_analyte(molecule, rin=None):
+    item = {"submitted_id": PORTAL_ANALYTE_ID, "uuid": "c0ffee00-0000-4000-8000-000000000001",
+            "molecule": molecule}
+    if rin is not None:
+        item["rna_integrity_number"] = rin
+    return {f"/Analyte/{PORTAL_ANALYTE_ID}": item}
+
+
+def test_library_links_portal_rna_analyte_without_rin():
+    """Error: a non-exempt Library row linking a portal RNA analyte with no RIN."""
+    note_error = run_validator(
+        {LIBRARY: [make_library("TEST_LIBRARY_001", NON_EXEMPT_RNA_ASSAY, analytes=[PORTAL_ANALYTE_ID])]},
+        portal_items=portal_analyte(["RNA"]),
+    )
+    note_error.assert_called_once()
+    error_msg = note_error.call_args[0][0]
+    assert "TEST_LIBRARY_001" in error_msg
+    assert PORTAL_ANALYTE_ID in error_msg
+    assert "rna_integrity_number is required" in error_msg
+
+
+def test_exempt_library_links_portal_rna_analyte_without_rin():
+    """No error: a ResolveOME Library row linking a portal RNA analyte with no RIN."""
+    note_error = run_validator(
+        {LIBRARY: [make_library("TEST_LIBRARY_001", EXEMPT_ASSAY, analytes=[PORTAL_ANALYTE_ID])]},
+        portal_items=portal_analyte(["RNA"]),
+    )
+    note_error.assert_not_called()
+
+
+def test_library_links_portal_rna_analyte_with_rin():
+    """No error when the portal RNA analyte has RIN."""
+    note_error = run_validator(
+        {LIBRARY: [make_library("TEST_LIBRARY_001", NON_EXEMPT_RNA_ASSAY, analytes=[PORTAL_ANALYTE_ID])]},
+        portal_items=portal_analyte(["RNA"], rin=7.0),
+    )
+    note_error.assert_not_called()
+
+
+def test_library_links_unknown_analyte():
+    """No RIN error for a link that resolves nowhere; the link check reports that."""
+    note_error = run_validator(
+        {LIBRARY: [make_library("TEST_LIBRARY_001", NON_EXEMPT_RNA_ASSAY, analytes=["NOT_AN_ANALYTE"])]},
+    )
+    note_error.assert_not_called()
 
 
 # ============================================================================

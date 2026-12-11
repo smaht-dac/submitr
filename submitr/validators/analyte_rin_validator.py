@@ -10,9 +10,10 @@ from submitr.validators.decorators import structured_data_validator_finish_hook
 # links to it and every such Library uses an Assay with `rna_integrity_number_exempt` set on
 # the portal (e.g. single-cell ResolveOME RNA).
 #
-# NOTE: This only looks at Library rows in the spreadsheet; Library items already on
-# the portal are not checked. An RNA Analyte not referenced by any Library row
-# in the spreadsheet is therefore not exempt, since its assay cannot be determined.
+# NOTE: Only Library rows in the spreadsheet are considered; an RNA Analyte that no Library row
+# links to is not exempt, since its assay cannot be determined. Library rows that link to an RNA
+# Analyte already on the portal (not in the Analyte sheet) are also checked against that
+# Analyte's portal RIN.
 #
 # Links are matched however they are given (submitted_id, uuid or accession). Portal items are
 # read with structured_data.portal.ref_lookup at the path the link check tries first, so they
@@ -33,11 +34,12 @@ _IDENTIFYING_PROPERTY_NAMES = ["submitted_id", "uuid", "accession"]
 def _analyte_rin_validator(structured_data: StructuredDataSet, **kwargs) -> None:
     analytes = _get_sheet_items(structured_data, _ANALYTE_SCHEMA_NAME)
     libraries = _get_sheet_items(structured_data, _LIBRARY_SCHEMA_NAME)
-    if not analytes:
+    if not analytes and not libraries:
         return
     sheet_analyte_ids = _index_sheet_analytes(analytes)
 
-    # Assays of the Library rows linking to each Analyte row (by submitted_id).
+    # Assays of the Library rows linking to each Analyte row (by submitted_id); and
+    # check Library rows that link to RNA analytes which are only on the portal.
     library_assays_by_analyte = {}
     for library in libraries:
         assay = library.get(_ASSAY_PROPERTY_NAME)
@@ -45,32 +47,37 @@ def _analyte_rin_validator(structured_data: StructuredDataSet, **kwargs) -> None
         if isinstance(analyte_links, str):
             analyte_links = [analyte_links]
         for analyte_link in analyte_links:
+            portal_analyte = None
             if not (analyte_id := sheet_analyte_ids.get(analyte_link)):
-                analyte_id = _get_sheet_analyte_id(
-                    _get_portal_item(structured_data, _ANALYTE_SCHEMA_NAME, analyte_link), sheet_analyte_ids
-                )
+                portal_analyte = _get_portal_item(structured_data, _ANALYTE_SCHEMA_NAME, analyte_link)
+                analyte_id = _get_sheet_analyte_id(portal_analyte, sheet_analyte_ids)
             if analyte_id:
                 library_assays_by_analyte.setdefault(analyte_id, []).append(assay)
+            elif _is_missing_rin(portal_analyte) and not _is_assay_exempt(structured_data, assay):
+                structured_data.note_validation_error(
+                    f"{_LIBRARY_SCHEMA_NAME}: item {library.get('submitted_id', '')} links"
+                    f" to {_ANALYTE_SCHEMA_NAME} {portal_analyte.get('submitted_id') or analyte_link},"
+                    f" on the portal, which does not have the property {_RIN_PROPERTY_NAME};"
+                    f" {_RIN_PROPERTY_NAME} is required for {_RNA_VALUE} analytes."
+                )
 
     for item in analytes:
         if _MOLECULE_PROPERTY_NAME in item and (
             submitted_id := item.get("submitted_id", "")
         ):
-            if _RNA_VALUE in item.get(_MOLECULE_PROPERTY_NAME, "") and _RIN_PROPERTY_NAME not in item:
+            if _is_missing_rin(item):
                 # rna and rna_integrity_number not present
                 if _is_rin_exempt(structured_data, library_assays_by_analyte.get(submitted_id, [])):
                     continue
                 structured_data.note_validation_error(
-                    f"{_ANALYTE_SCHEMA_NAME}:"
-                    f" item {submitted_id}"
+                    f"{_ANALYTE_SCHEMA_NAME}: item {submitted_id}"
                     f" property {_RIN_PROPERTY_NAME} is required"
                     f" for {_RNA_VALUE} analytes."
                 )
-            elif _RNA_VALUE not in item.get(_MOLECULE_PROPERTY_NAME, "") and _RIN_PROPERTY_NAME in item:
+            elif not _is_rna(item) and _RIN_PROPERTY_NAME in item:
                 # not rna and rna_integrity_number present
                 structured_data.note_validation_error(
-                    f"{_ANALYTE_SCHEMA_NAME}:"
-                    f" item {submitted_id}"
+                    f"{_ANALYTE_SCHEMA_NAME}: item {submitted_id}"
                     f" property {_RIN_PROPERTY_NAME} only allowed"
                     f" for {_RNA_VALUE} analytes."
                 )
@@ -117,6 +124,14 @@ def _get_sheet_analyte_id(portal_analyte: Optional[dict], sheet_analyte_ids: Dic
         if (value := (portal_analyte or {}).get(property_name)) in sheet_analyte_ids:
             return sheet_analyte_ids[value]
     return None
+
+
+def _is_rna(analyte: dict) -> bool:
+    return _RNA_VALUE in (analyte.get(_MOLECULE_PROPERTY_NAME) or [])
+
+
+def _is_missing_rin(analyte: Optional[dict]) -> bool:
+    return bool(analyte) and _is_rna(analyte) and _RIN_PROPERTY_NAME not in analyte
 
 
 def _is_rin_exempt(structured_data: StructuredDataSet, library_assays: List[Any]) -> bool:
