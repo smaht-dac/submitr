@@ -11,6 +11,7 @@ LIBRARY = "Library"
 ANALYTE_ID = "TEST_ANALYTE_LIVER-RNA_001"
 OTHER_ANALYTE_ID = "TEST_ANALYTE_LIVER-RNA_002"
 PORTAL_ANALYTE_ID = "TEST_ANALYTE_LIVER-RNA_999"
+ANALYTE_UUID = "b1d2e3f4-0000-4000-8000-000000000001"
 EXEMPT_ASSAY = "resolveome_rna"
 NON_EXEMPT_RNA_ASSAY = "bulk_rna_seq"
 UNFLAGGED_ASSAY = "unflagged_rna_seq"
@@ -54,13 +55,20 @@ def make_library(submitted_id, assay, analytes=(ANALYTE_ID,)):
     return {"submitted_id": submitted_id, "assay": assay, "analytes": list(analytes)}
 
 
-def make_portal_library(submitted_id, assay_uuid, analyte_ids=(ANALYTE_ID,)):
+def make_portal_library(submitted_id, assay_uuid, analyte_uuids=(ANALYTE_UUID,)):
     """A Library search result with the fields the validator asks for."""
     return {
         "submitted_id": submitted_id,
         "assay": {"uuid": assay_uuid},
-        "analytes": [{"display_title": analyte_id} for analyte_id in analyte_ids],
+        "analytes": [{"uuid": analyte_uuid} for analyte_uuid in analyte_uuids],
     }
+
+
+def portal_search(libraries=(), analytes=({"uuid": ANALYTE_UUID, "submitted_id": ANALYTE_ID},)):
+    """A search_metadata side effect: the Analyte search finds analytes, the Library search libraries."""
+    def search(query, key=None):
+        return list(analytes if query.startswith(f"search/?type={ANALYTE}&") else libraries)
+    return search
 
 
 def make_structured_data(data, portal_items=None):
@@ -225,35 +233,37 @@ def test_library_links_unknown_analyte():
 
 
 def test_library_search_for_unlinked_analyte(search_metadata):
-    """The analyte's libraries are searched for on the portal before reporting it."""
+    """The analyte's libraries are searched for on the portal by its portal uuid before reporting it."""
+    search_metadata.side_effect = portal_search()
     note_error = run_validator({ANALYTE: [make_analyte(["RNA"])]})
     assert_rin_required_error(note_error)
-    search_metadata.assert_called_once()
-    query = search_metadata.call_args[0][0]
-    assert query.startswith("search/?type=Library&")
-    assert f"analytes.display_title={ANALYTE_ID}" in query
+    analyte_query, library_query = [call.args[0] for call in search_metadata.call_args_list]
+    assert analyte_query.startswith("search/?type=Analyte&")
+    assert f"submitted_id={ANALYTE_ID}" in analyte_query
+    assert library_query.startswith("search/?type=Library&")
+    assert f"analytes.uuid={ANALYTE_UUID}" in library_query
 
 
 def test_rna_analyte_without_rin_exempt_portal_library(search_metadata):
     """No error: resubmitting a ResolveOME analyte whose library is already on the portal."""
-    search_metadata.return_value = [make_portal_library("TEST_LIBRARY_001", EXEMPT_ASSAY_UUID)]
+    search_metadata.side_effect = portal_search([make_portal_library("TEST_LIBRARY_001", EXEMPT_ASSAY_UUID)])
     note_error = run_validator({ANALYTE: [make_analyte(["RNA"])]})
     note_error.assert_not_called()
 
 
 def test_rna_analyte_without_rin_non_exempt_portal_library(search_metadata):
     """Error: a library on the portal with a non-exempt assay links the analyte."""
-    search_metadata.return_value = [
+    search_metadata.side_effect = portal_search([
         make_portal_library("TEST_LIBRARY_001", EXEMPT_ASSAY_UUID),
         make_portal_library("TEST_LIBRARY_002", NON_EXEMPT_ASSAY_UUID),
-    ]
+    ])
     note_error = run_validator({ANALYTE: [make_analyte(["RNA"])]})
     assert_rin_required_error(note_error)
 
 
 def test_portal_library_replaced_by_library_row_is_ignored(search_metadata):
     """Error: the portal library is being resubmitted without this analyte, so it doesn't count."""
-    search_metadata.return_value = [make_portal_library("TEST_LIBRARY_001", EXEMPT_ASSAY_UUID)]
+    search_metadata.side_effect = portal_search([make_portal_library("TEST_LIBRARY_001", EXEMPT_ASSAY_UUID)])
     note_error = run_validator({
         ANALYTE: [make_analyte(["RNA"])],
         LIBRARY: [make_library("TEST_LIBRARY_001", EXEMPT_ASSAY, analytes=[OTHER_ANALYTE_ID])],

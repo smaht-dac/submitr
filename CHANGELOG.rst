@@ -15,7 +15,7 @@ Change Log
 * A Library row that links an RNA Analyte already on the portal with no RIN is reported unless
   its assay is exempt.
 * For an RNA Analyte with no RIN that no Library row links to, libraries already on the portal
-  are looked up before reporting it as missing RIN.
+  are looked up (by the analyte's portal uuid) before reporting it as missing RIN.
 
 
 1.19.0

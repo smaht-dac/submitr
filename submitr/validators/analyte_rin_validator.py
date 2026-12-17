@@ -1,4 +1,4 @@
-from typing import Any, Dict, List, Optional, Set
+from typing import Any, Dict, Iterable, List, Optional, Set
 from urllib.parse import urlencode
 from dcicutils import ff_utils
 from dcicutils.structured_data import StructuredDataSet
@@ -13,8 +13,8 @@ from submitr.validators.decorators import structured_data_validator_finish_hook
 # the portal (e.g. single-cell ResolveOME RNA).
 #
 # Libraries are taken from the Library sheet. Only for an RNA Analyte that no Library row
-# links to are libraries already on the portal looked up (one batched search); if none are
-# found the Analyte is not exempt. Library rows that link to an RNA Analyte already on the
+# links to are libraries already on the portal looked up (by the Analyte's portal uuid); if
+# none are found the Analyte is not exempt. Library rows that link to an RNA Analyte already on the
 # portal (not in the Analyte sheet) are also checked against that Analyte's portal RIN.
 #
 # Links are matched however they are given (submitted_id, uuid or accession). Portal items are
@@ -31,11 +31,13 @@ _ANALYTES_PROPERTY_NAME = "analytes"
 _ASSAY_PROPERTY_NAME = "assay"
 _IDENTIFYING_PROPERTY_NAMES = ["submitted_id", "uuid", "accession"]
 
-# Analyte display_title is its submitted_id, and display_title and uuid are embedded on
-# linked items by default, so libraries can be searched by analyte submitted_id.
-_LIBRARY_SEARCH_BATCH_SIZE = 50
-_LIBRARY_SEARCH_ANALYTE_FILTER = "analytes.display_title"
-_LIBRARY_SEARCH_FIELDS = ["submitted_id", "analytes.display_title", "assay.uuid"]
+# Libraries on the portal are searched for by analyte uuid, which is embedded on linked items
+# by default; submitted_id is not embedded on Library, and display_title may be external_id.
+# The analytes' uuids come from an Analyte search by submitted_id.
+_PORTAL_SEARCH_BATCH_SIZE = 50
+_ANALYTE_SEARCH_FIELDS = ["uuid", "submitted_id"]
+_LIBRARY_SEARCH_ANALYTE_FILTER = "analytes.uuid"
+_LIBRARY_SEARCH_FIELDS = ["submitted_id", "analytes.uuid", "assay.uuid"]
 
 
 @structured_data_validator_finish_hook
@@ -128,22 +130,28 @@ def _get_portal_library_assays_by_analyte(structured_data: StructuredDataSet, an
                                           skip_library_ids: Set[str]) -> Dict[str, List[str]]:
     """
     Map each given Analyte submitted_id to the assay uuids of the libraries on the portal that
-    link to it, one entry per library. Libraries in skip_library_ids (Library rows in this
-    submission, which replace their portal versions) are ignored. If a search fails, its
-    analytes are left out, so they are not exempt.
+    link to it, one entry per library. For each batch, an Analyte search finds the analytes'
+    portal uuids (an analyte not yet on the portal has no libraries there), then a Library
+    search finds the libraries linking those uuids. Libraries in skip_library_ids (Library rows
+    in this submission, which replace their portal versions) are ignored. If a search fails,
+    its analytes are left out, so they are not exempt.
     """
     library_assays_by_analyte = {}
     if not structured_data.portal or not analyte_ids:
         return library_assays_by_analyte
-    for start in range(0, len(analyte_ids), _LIBRARY_SEARCH_BATCH_SIZE):
-        batch = set(analyte_ids[start:start + _LIBRARY_SEARCH_BATCH_SIZE])
-        query = "search/?" + urlencode(
-            [("type", _LIBRARY_SCHEMA_NAME)]
-            + [(_LIBRARY_SEARCH_ANALYTE_FILTER, analyte_id) for analyte_id in sorted(batch)]
-            + [("field", field) for field in _LIBRARY_SEARCH_FIELDS]
-        )
+    for start in range(0, len(analyte_ids), _PORTAL_SEARCH_BATCH_SIZE):
+        batch = set(analyte_ids[start:start + _PORTAL_SEARCH_BATCH_SIZE])
         try:
-            libraries = ff_utils.search_metadata(query, key=structured_data.portal.key)
+            portal_analytes = _search_portal(structured_data, _ANALYTE_SCHEMA_NAME, "submitted_id", batch,
+                                             _ANALYTE_SEARCH_FIELDS)
+            analyte_ids_by_uuid = {
+                analyte["uuid"]: analyte["submitted_id"] for analyte in portal_analytes
+                if analyte.get("uuid") and analyte.get("submitted_id") in batch
+            }
+            if not analyte_ids_by_uuid:
+                continue
+            libraries = _search_portal(structured_data, _LIBRARY_SCHEMA_NAME, _LIBRARY_SEARCH_ANALYTE_FILTER,
+                                       analyte_ids_by_uuid, _LIBRARY_SEARCH_FIELDS)
         except Exception:
             continue
         for library in libraries:
@@ -151,9 +159,20 @@ def _get_portal_library_assays_by_analyte(structured_data: StructuredDataSet, an
                 continue
             assay = (library.get(_ASSAY_PROPERTY_NAME) or {}).get("uuid")
             for analyte in library.get(_ANALYTES_PROPERTY_NAME) or []:
-                if (analyte_id := analyte.get("display_title")) in batch:
+                if analyte_id := analyte_ids_by_uuid.get(analyte.get("uuid")):
                     library_assays_by_analyte.setdefault(analyte_id, []).append(assay)
     return library_assays_by_analyte
+
+
+def _search_portal(structured_data: StructuredDataSet, type_name: str, filter_name: str,
+                   values: Iterable[str], fields: List[str]) -> List[dict]:
+    """Search the portal for items of type_name whose filter_name is any of values."""
+    query = "search/?" + urlencode(
+        [("type", type_name)]
+        + [(filter_name, value) for value in sorted(values)]
+        + [("field", field) for field in fields]
+    )
+    return ff_utils.search_metadata(query, key=structured_data.portal.key)
 
 
 def _get_sheet_items(structured_data: StructuredDataSet, schema_name: str) -> List[dict]:
