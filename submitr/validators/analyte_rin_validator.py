@@ -9,18 +9,14 @@ from submitr.validators.decorators import structured_data_validator_finish_hook
 # and if non-RNA Analyte items have the `rna_integrity_number` filled out.
 #
 # An RNA Analyte is exempt from requiring `rna_integrity_number` when at least one Library
-# links to it and every such Library uses an exempt Assay (e.g. single-cell ResolveOME RNA):
-# one with `rna_integrity_number_exempt` set on the portal or, for an Assay without that flag,
-# one listed in RIN_EXEMPT_ASSAYS.
+# links to it and every such Library uses an exempt Assay (e.g. single-cell ResolveOME RNA).
+# Exempt Assays are indicated by the property `rna_integrity_number_exempt` or, for an Assay
+# without that flag, by inclusion in the list `RIN_EXEMPT_ASSAYS`.
 #
-# Libraries are taken from the Library sheet. Only for an RNA Analyte that no Library row
-# links to are libraries already on the portal looked up (by the Analyte's portal uuid); if
-# none are found the Analyte is not exempt. Library rows that link to an RNA Analyte already on the
-# portal (not in the Analyte sheet) are also checked against that Analyte's portal RIN.
-#
-# Links are matched however they are given (submitted_id, uuid or accession). Portal items are
-# read with structured_data.portal.ref_lookup at the path the link check tries first, so they
-# normally come from its cache rather than costing new requests.
+# Libraries are taken from the Library sheet. If no Library row links to the Analyte, the libraries
+# are looked up on the portal. If none are found, the Analyte is not exempt. Library rows that link
+# to an RNA Analyte already on the portal are also checked.
+
 _ANALYTE_SCHEMA_NAME = "Analyte"
 _LIBRARY_SCHEMA_NAME = "Library"
 _ASSAY_SCHEMA_NAME = "Assay"
@@ -37,8 +33,7 @@ _IDENTIFYING_PROPERTY_NAMES = ["submitted_id", "uuid", "accession"]
 # NOTE: keep in step with the assays flagged on the portal.
 RIN_EXEMPT_ASSAYS = ["resolveome_rna", "sc_storm_seq"]
 
-# Libraries on the portal are searched for by analyte uuid, which is embedded on linked items
-# by default; submitted_id is not embedded on Library, and display_title may be external_id.
+# Libraries on the portal are searched for by analyte uuid, which is embedded on linked items.
 # The analytes' uuids come from an Analyte search by submitted_id.
 _PORTAL_SEARCH_BATCH_SIZE = 50
 _ANALYTE_SEARCH_FIELDS = ["uuid", "submitted_id"]
