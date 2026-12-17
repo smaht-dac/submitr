@@ -11,7 +11,8 @@ Change Log
 `PR 50 ResolveOME RNA RIN exemption <https://github.com/smaht-dac/submitr/pull/50>`_
 * ``_analyte_rin_validator`` no longer requires ``rna_integrity_number`` on an RNA Analyte if
   at least one Library links to it and every such Library's Assay has the portal's
-  ``rna_integrity_number_exempt`` flag
+  ``rna_integrity_number_exempt`` flag. An Assay without the flag (e.g. before the matching
+  smaht-portal change is deployed) falls back to the validator's ``RIN_EXEMPT_ASSAYS`` list.
 * A Library row that links an RNA Analyte already on the portal with no RIN is reported unless
   its assay is exempt.
 * For an RNA Analyte with no RIN that no Library row links to, libraries already on the portal

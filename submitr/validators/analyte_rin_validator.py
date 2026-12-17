@@ -9,8 +9,9 @@ from submitr.validators.decorators import structured_data_validator_finish_hook
 # and if non-RNA Analyte items have the `rna_integrity_number` filled out.
 #
 # An RNA Analyte is exempt from requiring `rna_integrity_number` when at least one Library
-# links to it and every such Library uses an Assay with `rna_integrity_number_exempt` set on
-# the portal (e.g. single-cell ResolveOME RNA).
+# links to it and every such Library uses an exempt Assay (e.g. single-cell ResolveOME RNA):
+# one with `rna_integrity_number_exempt` set on the portal or, for an Assay without that flag,
+# one listed in RIN_EXEMPT_ASSAYS.
 #
 # Libraries are taken from the Library sheet. Only for an RNA Analyte that no Library row
 # links to are libraries already on the portal looked up (by the Analyte's portal uuid); if
@@ -30,6 +31,11 @@ _RNA_VALUE = "RNA"
 _ANALYTES_PROPERTY_NAME = "analytes"
 _ASSAY_PROPERTY_NAME = "assay"
 _IDENTIFYING_PROPERTY_NAMES = ["submitted_id", "uuid", "accession"]
+
+# Exempt assays (by identifier) for an Assay with no rna_integrity_number_exempt flag, e.g. on a
+# portal without the flag yet. When an Assay has the flag (true or false), the flag decides.
+# NOTE: keep in step with the assays flagged on the portal.
+RIN_EXEMPT_ASSAYS = ["resolveome_rna", "sc_storm_seq"]
 
 # Libraries on the portal are searched for by analyte uuid, which is embedded on linked items
 # by default; submitted_id is not embedded on Library, and display_title may be external_id.
@@ -119,11 +125,13 @@ def _get_portal_item(structured_data: StructuredDataSet, type_name: str, value: 
 
 def _is_assay_exempt(structured_data: StructuredDataSet, assay: Any) -> bool:
     """
-    True if the assay (identifier, uuid or accession) has rna_integrity_number_exempt set.
-    An assay that can't be found, or has no flag, is not exempt.
+    True if the assay (identifier, uuid or accession) is exempt from requiring RIN: by its
+    rna_integrity_number_exempt flag if it has one, otherwise if it's in RIN_EXEMPT_ASSAYS.
     """
     assay_item = _get_portal_item(structured_data, _ASSAY_SCHEMA_NAME, assay) or {}
-    return assay_item.get(_RIN_EXEMPT_PROPERTY_NAME) is True
+    if _RIN_EXEMPT_PROPERTY_NAME in assay_item:
+        return assay_item[_RIN_EXEMPT_PROPERTY_NAME] is True
+    return (assay_item.get("identifier") or assay) in RIN_EXEMPT_ASSAYS
 
 
 def _get_portal_library_assays_by_analyte(structured_data: StructuredDataSet, analyte_ids: List[str],

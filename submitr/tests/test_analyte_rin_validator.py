@@ -136,8 +136,32 @@ def test_rna_analyte_without_rin_only_exempt_libraries():
     note_error.assert_not_called()
 
 
+def test_assay_without_exempt_flag_falls_back_to_list():
+    """No error: an assay with no rna_integrity_number_exempt flag that is in RIN_EXEMPT_ASSAYS."""
+    note_error = run_validator(
+        {
+            ANALYTE: [make_analyte(["RNA"])],
+            LIBRARY: [make_library("TEST_LIBRARY_001", EXEMPT_ASSAY)],
+        },
+        portal_items={f"/Assay/{EXEMPT_ASSAY}": {"identifier": EXEMPT_ASSAY}},
+    )
+    note_error.assert_not_called()
+
+
+def test_assay_exempt_flag_false_overrides_list():
+    """Error: an assay in RIN_EXEMPT_ASSAYS whose flag is false is not exempt."""
+    note_error = run_validator(
+        {
+            ANALYTE: [make_analyte(["RNA"])],
+            LIBRARY: [make_library("TEST_LIBRARY_001", EXEMPT_ASSAY)],
+        },
+        portal_items={f"/Assay/{EXEMPT_ASSAY}": {"identifier": EXEMPT_ASSAY, "rna_integrity_number_exempt": False}},
+    )
+    assert_rin_required_error(note_error)
+
+
 def test_assay_without_exempt_flag_is_not_exempt():
-    """Error: an assay with no rna_integrity_number_exempt flag is not exempt."""
+    """Error: an assay with no rna_integrity_number_exempt flag that isn't in RIN_EXEMPT_ASSAYS."""
     note_error = run_validator({
         ANALYTE: [make_analyte(["RNA"])],
         LIBRARY: [make_library("TEST_LIBRARY_001", UNFLAGGED_ASSAY)],
